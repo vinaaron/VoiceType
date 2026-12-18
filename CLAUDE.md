@@ -15,7 +15,7 @@ VoiceType is a macOS voice-to-text tool for terminal sessions. Press a hotkey, s
 # Run directly (uses venv)
 ~/.voice-cli-venv/bin/python bin/voice-cli
 
-# Debug mode (prints instead of typing)
+# Debug mode (also logs to stderr; the transcript is always printed)
 ~/.voice-cli-venv/bin/python bin/voice-cli --debug
 
 # Test with fixed duration (bypass VAD)
@@ -56,7 +56,7 @@ Raycast hotkey → voice-toggle.sh → bin/voice-cli-client
                                         ↓
                               number_words.py (optional)
                                         ↓
-                              output.py (clipboard + osascript paste)
+                              VoiceCLIVisual.app (native Cmd+V paste)
 ```
 
 Optional 4th backend: `parakeet_transcribe.py` (NVIDIA Parakeet V3 via
@@ -81,14 +81,6 @@ restart: send `{"op":"shutdown"}` over the socket.
 ### Additional hotkeys (Raycast scripts)
 
 - `raycast/voice-toggle.sh` — start/stop a recording (the main hotkey)
-- `raycast/voice-replay.sh` — re-paste the most recent transcript (useful
-  when Cmd+V silently failed in some Electron field)
-- `raycast/voice-revert.sh` — delete the last LLM-cleaned transcript and
-  paste the pre-cleanup raw version (best-effort: assumes cursor is
-  still where the cleaned text ended)
-
-The replay/revert hotkeys only work while the daemon is running, since
-they read from in-memory transcript history (last 10 sessions).
 
 ### Personal dictionary
 
@@ -109,7 +101,7 @@ and receives newline-delimited JSON events:
 | `recording_started` | session start |
 | `level` (0–1)       | each Silero VAD chunk during recording |
 | `transcribing`      | record_end, before finalize |
-| `paste_done`        | after clipboard paste |
+| `transcript`        | session finished; the app pastes `text` and presses Return if `enter` |
 | `recording_ended`   | after the Pop sound |
 | `session_failed`    | exception in the streaming path |
 
@@ -149,7 +141,7 @@ Cleans transcribed speech by removing filler words (um, uh, like, etc.) when tri
 1. **Recording**: `vad_record.py` uses PyAudio + Silero VAD to record until silence (32ms chunks, 512 samples at 16kHz)
 2. **Transcription**: Depends on `transcription_mode` in config
 3. **LLM Refinement**: If trigger phrase detected, cleans up speech via Ollama/Groq
-4. **Output**: `output.py` copies to clipboard, activates original app, pastes via Cmd+V
+4. **Output**: VoiceCLIVisual.app puts the text on the clipboard, activates the app that was frontmost at the keypress, and posts Cmd+V
 
 ### Critical Implementation Details
 

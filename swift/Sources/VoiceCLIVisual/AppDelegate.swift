@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var resolvedHotkey: HotkeyConfig.Resolved!
     private let viewModel = HUDViewModel()
+    private var pressTarget: NSRunningApplication?
+    private var pasteTarget: NSRunningApplication?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         hud = HUDWindow(viewModel: viewModel)
@@ -22,14 +24,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch event {
                 case .recordingStarted:
                     self.hud.show(near: NSEvent.mouseLocation)
-                case .recordingEnded, .pasteDone, .sessionFailed:
+                case .recordingEnded, .sessionFailed:
                     self.hud.hideAfter(delay: 0.4)
+                case .transcript(let text, let enter):
+                    self.hud.hideAfter(delay: 0.4)
+                    self.paste(text, enter: enter)
+                case .toggled(let state):
+                    if state == "recording" { self.pasteTarget = self.pressTarget }
                 case .level, .transcribing, .subscribed:
                     break
                 }
             }
         }
         client.start()
+
+        let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        appLog("Accessibility trusted=\(trusted)")
 
         // Make sure the daemon is up at startup, so the first hotkey
         // press doesn't pay full cold-start. (The daemon idle-reapers
@@ -59,9 +69,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleHotkey() {
-        appLog("hotkey pressed")
+        pressTarget = NSWorkspace.shared.frontmostApplication
+        appLog("hotkey pressed, frontmost=\(pressTarget?.bundleIdentifier ?? "none")")
         DaemonLauncher.ensureRunning()
         client.sendToggle(ensureDaemon: DaemonLauncher.ensureRunning)
+    }
+
+    private func paste(_ text: String, enter: Bool) {
+        let target = pasteTarget?.bundleIdentifier ?? "frontmost"
+        guard AXIsProcessTrusted() else {
+            if !text.isEmpty {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            appLog("paste skipped, Accessibility not granted; \(text.count) chars left on the clipboard")
+            return
+        }
+        var delay = 0.0
+        if let app = pasteTarget, !app.isActive {
+            appLog("activating \(target) for paste: \(app.activate())")
+            delay = 0.15
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            if !text.isEmpty {
+                let pasteboard = NSPasteboard.general
+                let saved = pasteboard.pasteboardItems?.map { item in
+                    let copy = NSPasteboardItem()
+                    for type in item.types {
+                        if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+                    }
+                    return copy
+                }
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                let ours = pasteboard.changeCount
+                Self.postKey(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                // WHY: the target reads the pasteboard after the key event; restoring sooner pastes the old contents.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    guard pasteboard.changeCount == ours, let saved else { return }
+                    pasteboard.clearContents()
+                    pasteboard.writeObjects(saved)
+                }
+            }
+            if enter {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (text.isEmpty ? 0 : 0.35)) {
+                    Self.postKey(CGKeyCode(kVK_Return), flags: [])
+                }
+            }
+            appLog("pasted \(text.count) chars enter=\(enter) into \(target)")
+        }
+    }
+
+    // WHY: explicit flags, because the hotkey's Control and Option may still be held when the transcript lands.
+    private static func postKey(_ key: CGKeyCode, flags: CGEventFlags) {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+            event?.flags = flags
+            event?.post(tap: .cghidEventTap)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

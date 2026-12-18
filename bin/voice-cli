@@ -194,7 +194,9 @@ def main():
     signal.signal(signal.SIGUSR1, _handle_stop_signal)
 
     try:
-        run_voice_session(config, stop_requested, debug=args.debug)
+        result = run_voice_session(config, stop_requested)
+        if result.get("ok"):
+            print(result["text"])
     except KeyboardInterrupt:
         log_info("cancelled (KeyboardInterrupt)")
         sys.exit(0)

@@ -37,8 +37,9 @@ What `setup.sh` does, in order:
 6. Marks `bin/voice-cli` executable
 7. Builds `swift/VoiceCLIVisual.app` and installs to `~/Applications/`
 
-The Swift build also ad-hoc-codesigns the .app so macOS remembers
-permissions you grant it.
+The Swift build signs the .app with your Apple Development identity so
+macOS keeps the permissions you grant it across rebuilds. Without one it
+falls back to ad-hoc signing, and every rebuild needs the grants again.
 
 ## First-run permissions
 
@@ -53,8 +54,9 @@ press, macOS will prompt twice:
    keystroke. Click *Open System Settings*, toggle VoiceCLIVisual on
    in the Accessibility list.
 
-After that, no more prompts. The daemon process inherits the grants
-because it was spawned by VoiceCLIVisual.app.
+After that, no more prompts. The daemon inherits the Microphone grant
+because VoiceCLIVisual.app spawns it; the app sends the paste keystrokes
+itself.
 
 ## Auto-launch at login
 
@@ -91,13 +93,14 @@ Restart the app (menu 🎤 → Quit, then open it again, or run
                        │
                        │ records via PyAudio + Silero VAD
                        │ transcribes via Moonshine v2 streaming
-                       │ pastes via osascript Cmd+V
                        │
                        │ broadcasts session events back over the socket:
                        │   {"event":"level","value":0.42}
                        │   {"event":"transcribing"}
+                       │   {"event":"transcript","text":"...","enter":false}
                        ▼
-                VoiceCLIVisual.app subscribes, renders the blob HUD
+                VoiceCLIVisual.app subscribes, renders the blob HUD,
+                and pastes the transcript with a native Cmd+V
 ```
 
 The daemon stays alive across sessions (idle reaper unloads the MLX
@@ -123,14 +126,11 @@ there but pressing the hotkey does nothing, check Console.app for
 holding the same key (Spotlight, Raycast, etc.). Change the key in
 config.yaml.
 
-**Recording works but nothing pastes**: Tail `~/.voice-cli/raycast.log`
-and re-press the hotkey. Look for `osascript ... failed` lines — those
-are now logged explicitly. The two common causes are:
-
-- `(1002) osascript is not allowed to send keystrokes` → grant
-  Accessibility to VoiceCLIVisual in System Settings.
-- `(-1728) Can't get application ...` → activate_app couldn't focus
-  the target app. Should auto-recover; if not, file an issue.
+**Recording works but nothing pastes**: run
+`log show --last 5m --predicate 'process == "VoiceCLIVisual"'` and look
+for `paste skipped, Accessibility not granted`. Grant Accessibility to
+VoiceCLIVisual in System Settings (after a rebuild, remove it from the
+list and add it again). The transcript is left on the clipboard.
 
 **Daemon won't restart**: `pkill -if "python -m daemon"` (the `-i` is
 critical, the process name is `Python` not `python`). Next hotkey press

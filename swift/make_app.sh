@@ -36,11 +36,14 @@ if [ "$ACTION" != "open" ]; then
     cp "$INFO_PLIST" "$APP_DEST/Contents/Info.plist"
     chmod +x "$APP_DEST/Contents/MacOS/$APP_NAME"
 
-    # Ad-hoc sign so macOS trusts the bundle's identity (TCC needs a
-    # stable identity for permission grants; without signing, every
-    # rebuild looks like a new app and re-prompts for permission).
-    echo "==> Ad-hoc codesigning"
-    codesign --force --deep --sign - "$APP_DEST"
+    # WHY: an ad-hoc signature's designated requirement is its cdhash, so every rebuild loses the Accessibility and Microphone grants.
+    IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/ {print $2; exit}')"
+    if [ -z "$IDENTITY" ]; then
+        echo "WARNING: no Apple Development identity; ad-hoc signing, so permissions must be granted again after every rebuild."
+        IDENTITY="-"
+    fi
+    echo "==> Codesigning with $IDENTITY"
+    codesign --force --deep --sign "$IDENTITY" "$APP_DEST"
 fi
 
 if [ "$ACTION" = "all" ] || [ "$ACTION" = "open" ]; then

@@ -11,7 +11,7 @@ Voice-to-text for terminal sessions. Speak and text appears at your cursor.
 
 ## Requirements
 
-- macOS (uses osascript for typing)
+- macOS
 - Python 3.10+
 - Homebrew
 

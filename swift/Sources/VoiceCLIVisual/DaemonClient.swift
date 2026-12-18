@@ -8,7 +8,8 @@ enum DaemonEvent {
     case recordingStarted
     case level(value: Double)
     case transcribing
-    case pasteDone(text: String)
+    case toggled(state: String)
+    case transcript(text: String, enter: Bool)
     case recordingEnded
     case sessionFailed(reason: String)
 }
@@ -80,10 +81,11 @@ final class DaemonClient: @unchecked Sendable {
                         return
                     }
                     conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, error in
-                        let reply = data.flatMap { String(data: $0, encoding: .utf8) }?
-                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "none"
-                        appLog("toggle delivered on attempt \(attempt), reply=\(reply) error=\(String(describing: error))")
+                        let reply = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                        let state = reply?["state"] as? String ?? "none"
+                        appLog("toggle delivered on attempt \(attempt), state=\(state) error=\(String(describing: error))")
                         conn.cancel()
+                        self.onEvent(.toggled(state: state))
                     }
                 })
             case .waiting(let error), .failed(let error):
@@ -197,8 +199,8 @@ final class DaemonClient: @unchecked Sendable {
         case "transcribing":      return .transcribing
         case "session_failed":
             return .sessionFailed(reason: obj["reason"] as? String ?? "")
-        case "paste_done":
-            return .pasteDone(text: obj["text"] as? String ?? "")
+        case "transcript":
+            return .transcript(text: obj["text"] as? String ?? "", enter: obj["enter"] as? Bool ?? false)
         case "level":
             let raw = (obj["value"] as? Double) ?? 0
             return .level(value: max(0, min(1, raw)))
@@ -222,9 +224,9 @@ final class DaemonClient: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in self?.viewModel?.state = .transcribing }
         }
         if case .recordingEnded = event {
-            // Stay in "transcribing" visual until the daemon emits paste_done.
+            // Stay in "transcribing" visual until the daemon emits transcript.
         }
-        if case .pasteDone = event {
+        if case .transcript = event {
             DispatchQueue.main.async { [weak self] in
                 self?.viewModel?.level = 0
                 self?.viewModel?.state = .idle

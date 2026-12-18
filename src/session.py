@@ -1,7 +1,7 @@
 """
 Voice recording session pipeline.
 
-A single recording → transcribe → refine → paste run. Used both by
+A single recording → transcribe → refine run that returns the text. Used both by
 bin/voice-cli (one-shot mode) and src/daemon.py (long-lived background
 process). The caller owns the stop_event and the SIGUSR1 / socket plumbing
 that flips it; this module just runs the pipeline.
@@ -9,12 +9,8 @@ that flips it; this module just runs the pipeline.
 
 import os
 import threading
-import time
 
-from output import (
-    type_text_via_clipboard, play_sound, notify,
-    get_frontmost_app, press_enter,
-)
+from output import play_sound, notify
 from logger import log_stage, log_info, log_error
 
 
@@ -30,7 +26,7 @@ _event_subscribers: list = []
 
 def add_event_subscriber(callback) -> None:
     """Register a callable(event: dict) to receive session events.
-    Events: recording_started, level, transcribing, paste_done,
+    Events: recording_started, level, transcribing,
     recording_ended, session_failed."""
     _event_subscribers.append(callback)
 
@@ -89,7 +85,6 @@ def check_enter_trigger(text: str, triggers: list) -> tuple:
 def run_voice_session(
     config: dict,
     stop_event: threading.Event,
-    debug: bool = False,
     models_preloaded: bool = False,
 ) -> dict:
     """
@@ -99,13 +94,13 @@ def run_voice_session(
         config: Loaded config dict (see bin/voice-cli load_config).
         stop_event: threading.Event. The VAD loop checks this each chunk
                     and breaks early when set — the partial audio still
-                    gets transcribed and pasted.
-        debug: When True, prints to stdout instead of typing.
+                    gets transcribed.
         models_preloaded: When True, the caller (daemon) has already
                           loaded VAD/MLX and we can skip the pre-load step.
 
     Returns:
-        {"ok": True, "text": "..."} on success
+        {"ok": True, "text": "...", "enter": bool} on success; the caller
+        delivers the text (the app pastes it, bin/voice-cli prints it)
         {"ok": False, "reason": "..."} on early exit (no speech, etc.)
     """
     model = config["model"]
@@ -122,11 +117,6 @@ def run_voice_session(
     auto_enter = config.get("auto_enter", True)
     enter_triggers = config.get("enter_triggers", ["enter", "send", "submit", "return"])
     use_llm = config.get("llm_refinement", True)
-
-    # Save frontmost app BEFORE anything else — Raycast may become
-    # frontmost when triggered.
-    original_app = get_frontmost_app()
-    log_info(f"frontmost_app={original_app}")
 
     if use_vad and not models_preloaded:
         from vad_record import get_vad_model
@@ -184,26 +174,22 @@ def run_voice_session(
                 log_info("moonshine: empty transcript")
                 return {"ok": False, "reason": "no_speech"}
 
-            # Post-transcribe (number conversion → LLM refine → enter trigger → paste).
+            # Post-transcribe (number conversion → LLM refine → enter trigger).
             # Same shape as the batch path below, but inlined for clarity since
             # the streaming path has no WAV/file_size book-keeping.
             if convert_nums:
                 from number_words import convert_number_words
                 text = convert_number_words(text)
 
-            llm_mode = None
             if use_llm:
                 from llm_refine import refine_text, check_llm_trigger, DEFAULT_LLM_TRIGGERS
                 llm_triggers = config.get("llm_triggers") or DEFAULT_LLM_TRIGGERS
                 text, llm_mode = check_llm_trigger(text, llm_triggers)
-                raw_text = text
                 if llm_mode:
                     log_info(f"llm trigger detected mode={llm_mode}")
                     if show_notify:
                         notify("Voice CLI", f"Refining for {llm_mode}...")
                     text = refine_text(text, llm_mode, config)
-            else:
-                raw_text = text
 
             log_stage("llm_end")
 
@@ -211,29 +197,11 @@ def run_voice_session(
             if auto_enter:
                 text, should_enter = check_enter_trigger(text, enter_triggers)
 
-            log_info(f"transcript={text!r} should_enter={should_enter} target_app={original_app}")
-
-            if debug:
-                print(f"Transcribed (moonshine): {text}")
-            else:
-                if text:
-                    type_text_via_clipboard(text, target_app=original_app)
-                if should_enter:
-                    time.sleep(0.05)
-                    press_enter()
-                if show_notify:
-                    action = "Sent" if should_enter else "Typed"
-                    notify("Voice CLI", f"{action}: {text[:50]}...")
-
-            log_stage("paste_done")
-            _publish({"event": "paste_done", "text": text})
-            return {
-                "ok": True,
-                "text": text,
-                "raw": raw_text,
-                "llm_mode": llm_mode,
-                "target_app": original_app,
-            }
+            log_info(f"transcript={text!r} should_enter={should_enter}")
+            if show_notify:
+                action = "Sent" if should_enter else "Typed"
+                notify("Voice CLI", f"{action}: {text[:50]}...")
+            return {"ok": True, "text": text, "enter": should_enter}
         except ImportError as e:
             log_error(f"moonshine not available ({e}), falling back to CPU faster-whisper")
             _publish({"event": "session_failed", "reason": "moonshine_unavailable"})
@@ -340,22 +308,15 @@ def run_voice_session(
         from number_words import convert_number_words
         text = convert_number_words(text)
 
-    llm_mode = None
     if use_llm:
         from llm_refine import refine_text, check_llm_trigger, DEFAULT_LLM_TRIGGERS
         llm_triggers = config.get("llm_triggers") or DEFAULT_LLM_TRIGGERS
         text, llm_mode = check_llm_trigger(text, llm_triggers)
-        # Snapshot the pre-LLM-refine transcript (trigger phrase already
-        # stripped). This is what "Voice Revert" restores if the LLM
-        # over-edited.
-        raw_text = text
         if llm_mode:
             log_info(f"llm trigger detected mode={llm_mode}")
             if show_notify:
                 notify("Voice CLI", f"Refining for {llm_mode}...")
             text = refine_text(text, llm_mode, config)
-    else:
-        raw_text = text
 
     log_stage("llm_end")
 
@@ -363,38 +324,14 @@ def run_voice_session(
     if auto_enter:
         text, should_enter = check_enter_trigger(text, enter_triggers)
 
-    log_info(f"transcript={text!r} should_enter={should_enter} target_app={original_app}")
-
-    if debug:
-        print(f"Transcribed: {text}")
-        print(f"Mode: {transcription_mode}")
-        print(f"Model: {model}")
-        print(f"Audio size: {file_size} bytes")
-        print(f"Target app: {original_app}")
-        print(f"Should enter: {should_enter}")
-        if show_notify:
-            notify("Voice CLI", f"Done: {text[:50]}...")
-    else:
-        if text:
-            type_text_via_clipboard(text, target_app=original_app)
-        if should_enter:
-            time.sleep(0.05)
-            press_enter()
-        if show_notify:
-            action = "Sent" if should_enter else "Typed"
-            notify("Voice CLI", f"{action}: {text[:50]}...")
-
-    log_stage("paste_done")
+    log_info(f"transcript={text!r} should_enter={should_enter}")
+    if show_notify:
+        action = "Sent" if should_enter else "Typed"
+        notify("Voice CLI", f"{action}: {text[:50]}...")
 
     try:
         os.remove(audio_path)
     except OSError:
         pass
 
-    return {
-        "ok": True,
-        "text": text,        # the version that was actually pasted
-        "raw": raw_text,     # pre-LLM-cleanup, for "Voice Revert"
-        "llm_mode": llm_mode,
-        "target_app": original_app,
-    }
+    return {"ok": True, "text": text, "enter": should_enter}

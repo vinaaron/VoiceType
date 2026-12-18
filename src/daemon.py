@@ -10,19 +10,18 @@ JSON commands:
     {"op": "status"}   — report whether a session is active
     {"op": "shutdown"} — graceful exit (mainly for tests)
 
-The session pipeline (record → transcribe → paste) is delegated to
-src/session.run_voice_session, so behaviour matches bin/voice-cli exactly.
+The session pipeline (record → transcribe) is delegated to
+src/session.run_voice_session; the finished text goes to subscribers as a
+{"event": "transcript"} broadcast, and VoiceCLIVisual.app pastes it.
 """
 
 import json
 import os
 import signal
 import socket
-import subprocess
 import sys
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -50,15 +49,13 @@ _state_lock = threading.Lock()
 _current_session: "Session | None" = None
 _shutdown_event = threading.Event()
 _last_activity = time.monotonic()  # bumped each time a command arrives
-_transcript_history: deque = deque(maxlen=10)  # recent finished sessions for revert/replay
 _subscribers: list = []  # sockets subscribed to session-event broadcasts
 _subscribers_lock = threading.Lock()
 
 
-def _broadcast_event(event: dict) -> None:
+def _broadcast_event(event: dict) -> int:
     """Fan-out a session event to all currently-subscribed sockets.
-    Drops sockets that error out. Called from session.run_voice_session
-    via the publish() hook installed in main()."""
+    Drops sockets that error out and returns how many received it."""
     payload = (json.dumps(event) + "\n").encode("utf-8")
     with _subscribers_lock:
         dead = []
@@ -73,6 +70,7 @@ def _broadcast_event(event: dict) -> None:
                 sock.close()
             except OSError:
                 pass
+        return len(_subscribers)
 
 
 class Session:
@@ -97,14 +95,9 @@ class Session:
         try:
             result = run_voice_session(self.config, self.stop_event, models_preloaded=True)
             if result.get("ok"):
-                with _state_lock:
-                    _transcript_history.append({
-                        "final": result.get("text", ""),
-                        "raw": result.get("raw", ""),
-                        "llm_mode": result.get("llm_mode"),
-                        "target_app": result.get("target_app"),
-                        "at": time.time(),
-                    })
+                event = {"event": "transcript", "text": result["text"], "enter": result["enter"]}
+                if _broadcast_event(event) == 0:
+                    log_error("transcript not delivered: no app is subscribed")
         except Exception as e:
             log_error(f"session crashed: {e}")
             import traceback
@@ -203,48 +196,6 @@ def preload_models(config: dict) -> None:
     # faster-whisper is the reliable CPU fallback).
 
 
-def _last_transcript_entry() -> dict | None:
-    with _state_lock:
-        return _transcript_history[-1] if _transcript_history else None
-
-
-def _paste_text(text: str, target_app: str | None) -> None:
-    """Paste text via clipboard. Save/restore the user's clipboard."""
-    from output import type_text_via_clipboard
-    type_text_via_clipboard(text, target_app=target_app)
-
-
-def _backspace(n: int) -> None:
-    """Issue n Backspace keystrokes via AppleScript. Used by revert to
-    delete the just-pasted cleaned text before pasting the raw version."""
-    if n <= 0:
-        return
-    # System Events 'key code 51' = Delete (Backspace). We issue them in
-    # chunks of 50 so the AppleScript doesn't time out on very long pastes.
-    chunks = (n + 49) // 50
-    per_chunk = min(50, n)
-    remainder = n - chunks * 50 if n > chunks * 50 else 0
-    script_template = '''
-    tell application "System Events"
-        repeat {COUNT} times
-            key code 51
-        end repeat
-    end tell
-    '''
-    try:
-        for _ in range(chunks):
-            cnt = min(50, n)
-            n -= cnt
-            subprocess.run(
-                ["osascript", "-e", script_template.replace("{COUNT}", str(cnt))],
-                check=False, capture_output=True, timeout=3.0,
-            )
-            if n <= 0:
-                break
-    except Exception as e:
-        log_error(f"backspace failed: {e}")
-
-
 def handle_command(conn: socket.socket) -> None:
     global _current_session, _last_activity
     try:
@@ -269,24 +220,6 @@ def handle_command(conn: socket.socket) -> None:
         elif op == "status":
             recording = _current_session is not None and _current_session.alive()
             conn.sendall((json.dumps({"recording": recording}) + "\n").encode())
-        elif op == "replay":
-            entry = _last_transcript_entry()
-            if entry is None:
-                conn.sendall(b'{"error":"no recent transcript"}\n')
-            else:
-                _paste_text(entry["final"], entry.get("target_app"))
-                conn.sendall((json.dumps({"state": "replayed", "len": len(entry["final"])}) + "\n").encode())
-        elif op == "revert":
-            entry = _last_transcript_entry()
-            if entry is None:
-                conn.sendall(b'{"error":"no recent transcript"}\n')
-            elif not entry.get("raw") or entry["raw"] == entry["final"]:
-                conn.sendall(b'{"error":"last transcript had no LLM cleanup, nothing to revert"}\n')
-            else:
-                final_len = len(entry["final"])
-                _backspace(final_len)
-                _paste_text(entry["raw"], entry.get("target_app"))
-                conn.sendall((json.dumps({"state": "reverted", "removed": final_len}) + "\n").encode())
         elif op == "subscribe":
             # Register this socket as a broadcast listener. We do NOT
             # close it on return — the caller (handle_command) checks

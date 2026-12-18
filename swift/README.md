@@ -11,7 +11,7 @@ Raycast hotkey → voice-cli-client → daemon (records + transcribes)
                                        │    {"event":"recording_started"}
                                        │    {"event":"level","value":0.42}
                                        │    {"event":"transcribing"}
-                                       │    {"event":"paste_done","text":"..."}
+                                       │    {"event":"transcript","text":"..."}
                                        ▼
                                   Unix socket  ←─── VoiceCLIVisual subscribes
                                                     via {"op":"subscribe"}
