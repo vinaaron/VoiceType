@@ -30,19 +30,19 @@ enum HotkeyConfig {
         let configPath = "\(home)/.voice-cli/config.yaml"
         guard FileManager.default.fileExists(atPath: configPath),
               let text = try? String(contentsOfFile: configPath, encoding: .utf8) else {
-            NSLog("VoiceCLIVisual: no config.yaml, using default ⌃⌥V")
+            appLog("no config.yaml, using default ⌃⌥V")
             return defaultResolved
         }
 
         do {
             guard let yaml = try Yams.load(yaml: text) as? [String: Any],
                   let block = yaml["swift_hotkey"] as? [String: Any] else {
-                NSLog("VoiceCLIVisual: config.yaml has no swift_hotkey block, using ⌃⌥V")
+                appLog("config.yaml has no swift_hotkey block, using ⌃⌥V")
                 return defaultResolved
             }
             return parse(block) ?? defaultResolved
         } catch {
-            NSLog("VoiceCLIVisual: config.yaml parse error: \(error)")
+            appLog("config.yaml parse error: \(error)")
             return defaultResolved
         }
     }
@@ -51,7 +51,7 @@ enum HotkeyConfig {
         let keyName = (block["key"] as? String) ?? "V"
         let mods = (block["modifiers"] as? [String]) ?? []
         guard let keyCode = keyCodeMap[keyName.uppercased()] else {
-            NSLog("VoiceCLIVisual: unknown key '\(keyName)', falling back to V")
+            appLog("unknown key '\(keyName)', falling back to V")
             return nil
         }
         var modifiers: HotKey.Modifiers = []
@@ -63,7 +63,7 @@ enum HotkeyConfig {
             case "option", "opt", "alt":modifiers.insert(.option);  display += "⌥"
             case "shift":               modifiers.insert(.shift);   display += "⇧"
             default:
-                NSLog("VoiceCLIVisual: unknown modifier '\(m)'")
+                appLog("unknown modifier '\(m)'")
             }
         }
         return Resolved(keyCode: keyCode, modifiers: modifiers,

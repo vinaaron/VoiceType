@@ -27,6 +27,9 @@ final class DaemonClient: @unchecked Sendable {
     private var connection: NWConnection?
     private var partialBuffer = Data()
     private var reconnectDelay: TimeInterval = 0.5
+    private var pressPending = false
+    // WHY: a cold daemon preloads models for about 8 s before it binds the socket.
+    private let toggleRetryWindow: DispatchTimeInterval = .seconds(20)
     private weak var viewModel: HUDViewModel?
     private let onEvent: (DaemonEvent) -> Void
 
@@ -48,26 +51,56 @@ final class DaemonClient: @unchecked Sendable {
     /// Open a transient connection, send {"op":"toggle"}, close. Used by
     /// the global hotkey to trigger a recording session — independent of
     /// the persistent subscribe connection so reading/writing don't race.
-    func sendToggle() {
-        sendOneShot(opPayload: Data("{\"op\":\"toggle\"}\n".utf8))
+    func sendToggle(ensureDaemon: @escaping () -> Void) {
+        queue.async {
+            if self.pressPending {
+                appLog("toggle ignored, an earlier press is still waiting for the daemon")
+                return
+            }
+            self.pressPending = true
+            self.sendToggleAttempt(1, deadline: .now() + self.toggleRetryWindow, ensureDaemon: ensureDaemon)
+        }
     }
 
-    private func sendOneShot(opPayload: Data) {
-        let endpoint = NWEndpoint.unix(path: socketPath)
-        let conn = NWConnection(to: endpoint, using: .tcp)
-        conn.stateUpdateHandler = { state in
+    private func sendToggleAttempt(_ attempt: Int, deadline: DispatchTime, ensureDaemon: @escaping () -> Void) {
+        let conn = NWConnection(to: .unix(path: socketPath), using: .tcp)
+        var settled = false
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self, !settled else { return }
             switch state {
             case .ready:
-                conn.send(content: opPayload, completion: .contentProcessed { _ in
-                    // Read one reply line then close — the daemon ack
-                    // tells us the toggle landed; subscription receives
-                    // the actual event stream separately.
-                    conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                settled = true
+                self.pressPending = false
+                // WHY: the transcript rides the subscription, so do not wait out the reconnect backoff.
+                if self.connection == nil { self.connect() }
+                conn.send(content: Data("{\"op\":\"toggle\"}\n".utf8), completion: .contentProcessed { error in
+                    if let error {
+                        appLog("toggle send failed on attempt \(attempt): \(error)")
+                        conn.cancel()
+                        return
+                    }
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, error in
+                        let reply = data.flatMap { String(data: $0, encoding: .utf8) }?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "none"
+                        appLog("toggle delivered on attempt \(attempt), reply=\(reply) error=\(String(describing: error))")
                         conn.cancel()
                     }
                 })
-            case .failed, .cancelled:
+            case .waiting(let error), .failed(let error):
+                settled = true
                 conn.cancel()
+                guard DispatchTime.now() < deadline else {
+                    self.pressPending = false
+                    appLog("toggle dropped after \(attempt) attempts: \(error)")
+                    return
+                }
+                if attempt == 1 {
+                    appLog("daemon not reachable (\(error)), retrying toggle")
+                }
+                DispatchQueue.main.async(execute: ensureDaemon)
+                self.queue.asyncAfter(deadline: .now() + 0.25) {
+                    self.sendToggleAttempt(attempt + 1, deadline: deadline, ensureDaemon: ensureDaemon)
+                }
             default:
                 break
             }
@@ -81,17 +114,16 @@ final class DaemonClient: @unchecked Sendable {
         connection = conn
 
         conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+            guard let self, conn === self.connection else { return }
             switch state {
             case .ready:
-                NSLog("VoiceCLIVisual: connected to daemon")
+                appLog("connected to daemon")
                 self.reconnectDelay = 0.3
+                self.partialBuffer.removeAll()
                 self.sendSubscribe()
                 self.receiveLoop()
-            case .failed(let err):
-                NSLog("VoiceCLIVisual: connection failed: \(err)")
-                self.scheduleReconnect()
-            case .cancelled:
+            case .waiting(let err), .failed(let err):
+                appLog("subscribe connection not ready: \(err)")
                 self.scheduleReconnect()
             default:
                 break
@@ -101,8 +133,9 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     private func scheduleReconnect() {
-        connection?.cancel()
+        guard let conn = connection else { return }
         connection = nil
+        conn.cancel()
         let delay = reconnectDelay
         // Cap at 3 seconds (was 10). When the user `pkill`s the daemon
         // or upgrades it, we want to rejoin in at most a few seconds —
@@ -110,7 +143,8 @@ final class DaemonClient: @unchecked Sendable {
         // press always finds a subscribed HUD.
         reconnectDelay = min(reconnectDelay * 1.5, 3.0)
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.connect()
+            guard let self, self.connection == nil else { return }
+            self.connect()
         }
     }
 
@@ -120,9 +154,10 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     private func receiveLoop() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) {
+        guard let conn = connection else { return }
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) {
             [weak self] data, _, isComplete, error in
-            guard let self else { return }
+            guard let self, conn === self.connection else { return }
             if let data, !data.isEmpty {
                 self.partialBuffer.append(data)
                 self.drainBuffer()

@@ -46,9 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.handleHotkey()
         }
         if !hotkey.register() {
-            NSLog("VoiceCLIVisual: failed to register hotkey \(resolved.display)")
+            appLog("failed to register hotkey \(resolved.display)")
         } else {
-            NSLog("VoiceCLIVisual: \(resolved.display) registered")
+            appLog("\(resolved.display) registered")
         }
         self.resolvedHotkey = resolved
 
@@ -59,11 +59,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleHotkey() {
-        // If the daemon isn't running, spawn it now. The toggle send
-        // races with the daemon coming up — that's fine on first press
-        // (slow), but every subsequent press hits a warm daemon.
+        appLog("hotkey pressed")
         DaemonLauncher.ensureRunning()
-        client.sendToggle()
+        client.sendToggle(ensureDaemon: DaemonLauncher.ensureRunning)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DaemonLauncher.stop()
     }
 
     private func installStatusItem() {
@@ -100,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 sender.state = .on
             }
         } catch {
-            NSLog("VoiceCLIVisual: SMAppService toggle failed: \(error)")
+            appLog("SMAppService toggle failed: \(error)")
         }
     }
 

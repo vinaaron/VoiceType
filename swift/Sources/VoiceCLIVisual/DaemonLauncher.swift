@@ -1,4 +1,12 @@
 import Foundation
+import os
+
+private let appLogger = Logger(subsystem: "com.voicecli.visual", category: "app")
+
+// WHY: NSLog lines show as <private> in the unified log, so presses and sends were unreadable.
+func appLog(_ message: String) {
+    appLogger.notice("\(message, privacy: .public)")
+}
 
 /// Spawns the Python voice-cli daemon if it isn't already running.
 /// Port of voice-cli-client's `spawn_daemon_in_background` — done in
@@ -11,6 +19,8 @@ enum DaemonLauncher {
         ?? "/Users/avini/.voice-cli-venv/bin/python"
     static let repoSrc = ProcessInfo.processInfo.environment["VOICE_CLI_SRC"]
         ?? "/Users/avini/Documents/GitHub/voice-cli/src"
+
+    private static var process: Process?
 
     static var socketPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -65,18 +75,22 @@ enum DaemonLauncher {
 
         do {
             try task.run()
-            NSLog("VoiceCLIVisual: spawned daemon pid=\(task.processIdentifier)")
+            process = task
+            appLog("spawned daemon pid=\(task.processIdentifier)")
         } catch {
-            NSLog("VoiceCLIVisual: failed to spawn daemon: \(error)")
+            appLog("failed to spawn daemon: \(error)")
         }
     }
 
-    /// Ensure a daemon exists. Spawns one if not. Caller may want to
-    /// wait briefly before sending commands so the daemon binds the
-    /// socket; in practice the OS schedules the new process quickly
-    /// enough that the first user-driven send arrives well after.
     static func ensureRunning() {
-        if isDaemonAlive() { return }
+        // WHY: the socket only appears after the ~8 s model preload, so a spawned child counts as alive before it.
+        if process?.isRunning == true || isDaemonAlive() { return }
         spawn()
+    }
+
+    static func stop() {
+        guard let process, process.isRunning else { return }
+        appLog("stopping daemon pid=\(process.processIdentifier)")
+        process.terminate()
     }
 }

@@ -92,7 +92,7 @@ final class HotKey {
             Self.registry[myID] = self
             return true
         }
-        NSLog("VoiceCLIVisual: RegisterEventHotKey failed status=\(status)")
+        appLog("RegisterEventHotKey failed status=\(status)")
         return false
     }
 

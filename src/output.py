@@ -28,6 +28,9 @@ def get_frontmost_app() -> str:
         capture_output=True,
         text=True
     )
+    if result.returncode != 0:
+        from logger import log_error
+        log_error(f"get_frontmost_app osascript failed: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -232,8 +235,12 @@ def notify(title: str, message: str) -> None:
         return
 
     script = f'display notification "{message}" with title "{title}"'
-    subprocess.run(
+    result = subprocess.run(
         ["osascript", "-e", script],
         check=False,
         capture_output=True,
+        text=True,
     )
+    if result.returncode != 0:
+        from logger import log_error
+        log_error(f"notify osascript failed: {result.stderr.strip()}")

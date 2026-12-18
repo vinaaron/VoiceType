@@ -390,6 +390,7 @@ def idle_reaper(timeout_seconds: float) -> None:
 
 
 def main() -> int:
+    parent_pid = os.getppid()
     get_logger()
 
     if is_daemon_already_running():
@@ -437,6 +438,9 @@ def main() -> int:
 
     try:
         while not _shutdown_event.is_set():
+            if os.getppid() != parent_pid:
+                log_info(f"parent pid {parent_pid} is gone, shutting down")
+                break
             try:
                 conn, _ = server.accept()
             except socket.timeout:
@@ -445,6 +449,9 @@ def main() -> int:
                 target=handle_command, args=(conn,), daemon=True,
             ).start()
     finally:
+        with _state_lock:
+            if _current_session is not None:
+                _current_session.stop()
         server.close()
         cleanup_socket()
         remove_daemon_pidfile()
