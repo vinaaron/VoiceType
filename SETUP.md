@@ -103,9 +103,8 @@ Restart the app (menu 🎤 → Quit, then open it again, or run
                 and pastes the transcript with a native Cmd+V
 ```
 
-The daemon stays alive across sessions (idle reaper unloads the MLX
-model after 30 min of inactivity, but the daemon process itself
-persists). Memory baseline: ~580 MB resident with models loaded.
+The daemon stays alive across sessions with its models loaded, and
+exits when VoiceCLIVisual quits. Memory baseline: ~580 MB resident.
 
 ## Important files
 

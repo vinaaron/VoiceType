@@ -13,8 +13,6 @@ This module exposes:
   and reads the final transcript via `tx.update_transcription()` at end.
 - `get_moonshine_model(config)` — lazy-load + cache the underlying model
   weights (idempotent; reused across sessions).
-- `unload_moonshine_model()` — drop the cache (used by the daemon's idle
-  reaper to free RAM).
 
 The model files (~235MB for small-streaming-en) are downloaded on first
 use to ~/Library/Caches/moonshine_voice/.
@@ -127,30 +125,6 @@ def get_moonshine_model(config: dict | None = None):
     return _transcriber
 
 
-def unload_moonshine_model() -> bool:
-    """Drop the cached Transcriber AND Stream so the OS can reclaim RAM.
-    The next call to get_moonshine_model reloads them (~700ms one-time)."""
-    global _transcriber, _current_variant, _stream
-    if _transcriber is None and _stream is None:
-        return False
-    if _stream is not None:
-        try:
-            _stream.stop()
-            _stream.close()
-        except Exception:
-            pass
-        _stream = None
-    if _transcriber is not None:
-        try:
-            _transcriber.stop()
-            _transcriber.close()
-        except Exception:
-            pass
-        _transcriber = None
-    _current_variant = None
-    return True
-
-
 def open_session_stream(config: dict | None = None):
     """
     Return the daemon's one warm Stream, reset for a fresh session.
@@ -190,25 +164,13 @@ def close_session_stream(stream) -> None:
     return
 
 
-def finalize(stream, max_iters: int = 40, settle_delay_s: float = 0.05) -> str:
-    """Drain any remaining partial output from a Stream and return the
-    final transcript as a single space-joined string. Polls until the
-    text stabilises (two consecutive identical reads).
-
-    max_iters * settle_delay_s caps total wait at 2s — enough headroom
-    for long utterances where the model is still catching up with
-    queued audio chunks at end-of-recording."""
-    import time
-    prev = None
-    final_lines = []
-    for _ in range(max_iters):
-        t = stream.update_transcription()
-        cur = " ".join(line.text.strip() for line in t.lines if line.text.strip())
-        if cur == prev:
-            final_lines = [line.text.strip() for line in t.lines if line.text.strip()]
-            break
-        prev = cur
-        time.sleep(settle_delay_s)
-    # Join lines with a single space — Moonshine may split a single
-    # utterance across multiple TranscriptLines on internal pauses.
-    return " ".join(final_lines).strip()
+def finalize(stream) -> str:
+    """Flush the stream and return the final transcript as one string.
+    Moonshine may split one utterance across several lines; they are joined
+    with single spaces."""
+    # WHY: audio cut off mid-word by a second press makes the decoder invent a tail; trailing silence stops it.
+    stream.add_audio([0.0] * 16000, sample_rate=16000)
+    transcript = stream.stop()
+    if transcript is None:
+        raise RuntimeError("moonshine stream stop returned no transcript")
+    return " ".join(line.text.strip() for line in transcript.lines if line.text.strip())

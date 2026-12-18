@@ -33,16 +33,6 @@ def get_parakeet_model(model_name: str = "mlx-community/parakeet-tdt-0.6b-v3"):
     return _parakeet_model
 
 
-def unload_parakeet_model() -> bool:
-    """Drop the cached Parakeet model. Used by the daemon idle reaper."""
-    global _parakeet_model, _current_parakeet_name
-    if _parakeet_model is None:
-        return False
-    _parakeet_model = None
-    _current_parakeet_name = None
-    return True
-
-
 def transcribe_with_parakeet(
     audio_path: str,
     model_name: str = "mlx-community/parakeet-tdt-0.6b-v3",

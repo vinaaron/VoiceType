@@ -129,8 +129,10 @@ def run_voice_session(
         else:
             notify("Voice CLI", f"Recording for {duration}s... Speak now!")
 
-    if use_sound:
-        play_sound("Ping")
+    def mic_open():
+        log_stage("mic_open")
+        if use_sound:
+            play_sound("Ping")
 
     # === Streaming path: Moonshine v2 ===
     # When transcription_mode is "moonshine" we bypass the WAV-then-batch
@@ -154,6 +156,7 @@ def run_voice_session(
                     max_duration=max_duration,
                     speech_threshold=vad_threshold,
                     on_audio_level=streaming_on_level,
+                    on_open=mic_open,
                     stop_event=stop_event,
                 )
 
@@ -223,14 +226,17 @@ def run_voice_session(
                 max_duration=max_duration,
                 speech_threshold=vad_threshold,
                 on_audio_level=batch_on_level,
+                on_open=mic_open,
                 stop_event=stop_event,
             )
         except Exception as e:
             log_error(f"VAD failed, using fixed duration: {e}")
             from record import record_fixed_duration
+            mic_open()
             audio_path = record_fixed_duration(duration=duration)
     else:
         from record import record_fixed_duration
+        mic_open()
         audio_path = record_fixed_duration(duration=duration)
 
     log_stage("record_end")

@@ -54,6 +54,7 @@ def record_with_vad(
     speech_threshold=0.5,
     on_audio_level=None,
     stop_event=None,
+    on_open=None,
 ):
     """
     Record audio until user stops speaking.
@@ -72,6 +73,7 @@ def record_with_vad(
         stop_event: Optional threading.Event. When set, the recording loop
                     breaks early and the partial audio is saved. Used to
                     implement second-press toggle ("stop & transcribe now").
+        on_open: Optional callback, called once the mic is open and capturing.
 
     Returns:
         Path to recorded audio file
@@ -109,6 +111,8 @@ def record_with_vad(
         # This helps avoid initial buffer garbage and ensures clean capture
         for _ in range(3):  # ~96ms warmup
             stream.read(CHUNK_SAMPLES, exception_on_overflow=False)
+        if on_open:
+            on_open()
 
         frames = []
         silence_chunks = 0
@@ -186,6 +190,7 @@ def record_with_vad_streaming(
     speech_threshold=0.5,
     on_audio_level=None,
     stop_event=None,
+    on_open=None,
     chunks_per_feed=10,
 ):
     """
@@ -211,6 +216,7 @@ def record_with_vad_streaming(
         on_audio_level: Optional callback(level∈[0,1]) for VU meter.
         stop_event: threading.Event — when set, recording ends early
                     (used by the SIGUSR1 / socket toggle).
+        on_open: Optional callback, called once the mic is open and capturing.
         chunks_per_feed: How many 32ms Silero chunks to buffer before
                          each transcriber.add_audio call. Amortizes the
                          per-call ONNX overhead. Default 10 ≈ 320ms.
@@ -267,6 +273,8 @@ def record_with_vad_streaming(
         # Warm-up: discard initial buffer garbage.
         for _ in range(3):
             pa_stream.read(CHUNK_SAMPLES, exception_on_overflow=False)
+        if on_open:
+            on_open()
 
         silence_chunks = 0
         chunks_for_silence = int(silence_duration * 1000 / CHUNK_MS)

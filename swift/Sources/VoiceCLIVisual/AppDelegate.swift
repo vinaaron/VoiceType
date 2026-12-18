@@ -41,10 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         appLog("Accessibility trusted=\(trusted)")
 
-        // Make sure the daemon is up at startup, so the first hotkey
-        // press doesn't pay full cold-start. (The daemon idle-reapers
-        // models internally if unused for 30 min; the process itself
-        // stays alive.)
         DaemonLauncher.ensureRunning()
 
         // Resolve the hotkey from ~/.voice-cli/config.yaml (falls back
